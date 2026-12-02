@@ -297,6 +297,30 @@ async function papers(q, limit) {
   return out;
 }
 
+/**
+ * The LIVE-OPEN-WEB surface. Every other surface is a registry, a code index
+ * or an archive; this is the only one that answers "what does the field say
+ * right now", through the operator's keyless omnisearch server (federated
+ * SearXNG web/news/academic/code + page extraction). Its server is down more
+ * often than it is up, so absence is a clean no-op, never a failed surface.
+ */
+async function omnisearchWeb(q, limit) {
+  const n = Math.min(limit, 50); // omnisearch caps limit at 50
+  let j;
+  try {
+    j = await getJson(`http://127.0.0.1:8765/search?q=${enc(q)}&vertical=all&limit=${n}`);
+  } catch {
+    return []; // the omnisearch server is not running: the scan continues
+  }
+  return (j.results ?? []).filter((r) => r.url).map((r) => ({
+    surface: 'omnisearch',
+    name: ((r.site_name || r.publisher || r.url).replace(/^https?:\/\//, '')).slice(0, 60),
+    detail: (r.snippet || r.title || '').slice(0, 110),
+    url: r.url,
+    updated: r.date || undefined,
+  }));
+}
+
 const SURFACES = {
   lists: awesomeLists,
   code: sourcegraph,
@@ -310,6 +334,7 @@ const SURFACES = {
   swh: softwareHeritage,
   hn: hackernews,
   papers,
+  omnisearch: omnisearchWeb,
 };
 
 /* --------------------------------------------------------------- loot memory */
@@ -567,6 +592,8 @@ async function main() {
         'hn          = the CRITICISM surface. What broke for somebody.',
         'npm/crates  = usage signal. Downloads beat stars.',
         'swh         = Software Heritage. Finds code deleted from its origin.',
+        'omnisearch  = live open web via your keyless omnisearch server; a clean',
+        'no-op when its server is down (docker compose up -d + omnisearch serve).',
         '',
         'Results are COLLAPSED per repo and ranked by convergence, usage, freshness',
         'and licence. Prior verdicts from --remember are surfaced automatically.',
