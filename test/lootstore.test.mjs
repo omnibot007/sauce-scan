@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { harvest, judgements, makeRecord, priorVerdicts, queryLoot, readLoot, stats } from '../src/lootstore.mjs';
+import { harvest, judgements, labelProvenance, makeRecord, priorVerdicts, queryLoot, readLoot, recordVerdict, RESCORE_GATE, stats } from '../src/lootstore.mjs';
 
 let sandbox;
 const original = process.env['APEX_MEMORY_HOME'];
@@ -120,5 +120,50 @@ describe('judgements and stats', () => {
     expect(s.total).toBe(2);
     expect(s.byVerdict.unseen).toBe(2);
     expect(s.topTags[0]).toEqual(['eco:js', 2]);
+  });
+});
+
+describe('labelProvenance — the rescore gate', () => {
+  it('counts labels per source: URL donors are web, owner/repo donors are repo', () => {
+    harvest([
+      makeRecord(cand('owner/a'), 'h', { verdict: 'took', why: 'repo hunt' }),
+      makeRecord({ name: 'https://example.com/async-tutorial', urls: new Set(['https://example.com/async-tutorial']), details: ['web'] }, 'h', { verdict: 'took', why: 'web query' }),
+    ]);
+    const p = labelProvenance();
+    expect(p.labels).toBe(2);
+    expect(p.bySource).toEqual({ repo: 1, web: 1 });
+    expect(p.armed).toBe(false);
+    expect(p.rescoreGate).toBe(RESCORE_GATE);
+  });
+
+  it('an explicit source: tag beats the donor-shape inference', () => {
+    recordVerdict('owner/b', 'took', 'judged in a web hunt', 'web');
+    const p = labelProvenance();
+    expect(p.bySource['web']).toBe(1);
+    expect(p.byVerdict['took']).toBe(1);
+    expect(p.armed).toBe(false);
+  });
+
+  it('unclassifiable donors land in unknown and never arm the gate', () => {
+    recordVerdict('bare-name', 'took', 'who is this?', 'web');
+    recordVerdict('bare2', 'rejected', 'nope');
+    const p = labelProvenance();
+    expect(p.bySource['web']).toBe(1);
+    expect(p.bySource['unknown']).toBe(1);
+    expect(p.armed).toBe(false);
+  });
+
+  it('arms only at >= RESCORE_GATE distinct web labels', () => {
+    for (let i = 0; i < RESCORE_GATE; i += 1) {
+      recordVerdict(`q/${i}`, 'took', '', 'web');
+    }
+    expect(labelProvenance().armed).toBe(true);
+  });
+
+  it('counts raw label rows (the ledger the operator knows, not deduped donors)', () => {
+    harvest([makeRecord(cand('owner/a'), 'h', { verdict: 'took' }), makeRecord(cand('owner/a'), 'other-hunt', { verdict: 'rejected' })]);
+    const p = labelProvenance();
+    expect(p.labels).toBe(2); // two distinct (donor, hunt) rows, both count
+    expect(p.byVerdict).toEqual({ took: 1, rejected: 1 });
   });
 });
