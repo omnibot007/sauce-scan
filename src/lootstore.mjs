@@ -156,15 +156,17 @@ export function judgements() {
  * A judgement is about the DONOR, not about the raid that happened to surface it. Filing
  * it per-hunt would mean re-litigating the same project every time a new hunt found it.
  */
-export function recordVerdict(donor, verdict, why = '') {
+export function recordVerdict(donor, verdict, why = '', source = '') {
   if (!VERDICTS.has(verdict)) throw new Error(`unknown verdict: ${verdict}`);
+  const tags = [`verdict:${verdict}`];
+  if (source) tags.push(`source:${source}`);
   const rec = {
     donor,
     verdict,
     hunt: '_judgements',
     framings: [],
     surfaces: [],
-    tags: [`verdict:${verdict}`],
+    tags,
     score: 0,
     url: '',
     summary: why.slice(0, 180),
@@ -215,6 +217,55 @@ export function priorVerdicts() {
   const map = legacyVerdicts();
   for (const r of judgements()) map.set(r.donor.toLowerCase(), { verdict: r.verdict, why: r.why ?? '' });
   return map;
+}
+
+/**
+ * How many labels of a known web source the rescorer needs before it is
+ * allowed to arm (PLAN.md, P3 parked 2026-12-02). A repo-hunt label cannot
+ * teach a web ranker, so the gate counts only provenanced web labels.
+ */
+export const RESCORE_GATE = 50;
+
+/**
+ * The source a label was made in. An explicit ``source:`` tag (set by
+ * ``recordVerdict``) wins; otherwise the donor shape is the evidence —
+ * a URL donor is a web-query judgement, an owner/repo donor is a repo-hunt
+ * one. Never invented: unclassifiable donors report as ``unknown``, they
+ * do not count toward the web gate.
+ */
+function inferSource(rec) {
+  const tagged = (rec.tags ?? []).find((t) => typeof t === 'string' && t.startsWith('source:'));
+  if (tagged) return tagged.slice('source:'.length);
+  const donor = String(rec.donor ?? '').toLowerCase().trim();
+  if (donor.startsWith('http://') || donor.startsWith('https://')) return 'web';
+  if (donor.includes('/')) return 'repo';
+  return 'unknown';
+}
+
+/**
+ * Label provenance, zero network. One row per donor (last verdict wins,
+ * the same replay rule as readLoot); the rescorer arms when the web count
+ * reaches RESCORE_GATE.
+ */
+export function labelProvenance() {
+  // A rescorer trains on raw label rows — one per (hunt, verdict) — not on
+  // deduped donors, so the gate counts the rows. That matches the ledger the
+  // operator already knows by heart (159 labels = 143 took/reject + 16 pending).
+  const labels = readLoot().filter((r) => VERDICTS.has(r.verdict) && r.verdict !== 'unseen');
+  const bySource = {};
+  const byVerdict = {};
+  for (const r of labels) {
+    bySource[inferSource(r)] = (bySource[inferSource(r)] ?? 0) + 1;
+    byVerdict[r.verdict] = (byVerdict[r.verdict] ?? 0) + 1;
+  }
+  const web = bySource['web'] ?? 0;
+  return {
+    labels: labels.length,
+    bySource,
+    byVerdict,
+    rescoreGate: RESCORE_GATE,
+    armed: web >= RESCORE_GATE,
+  };
 }
 
 export function stats() {

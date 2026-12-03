@@ -28,7 +28,7 @@ import { promisify } from 'node:util';
 import { Budget, fmtDuration, parseDuration } from './src/budget.mjs';
 import { renderLint } from './src/framing.mjs';
 import { labelCandidate } from './src/labels.mjs';
-import { harvest, makeRecord, priorVerdicts, queryLoot, recordVerdict, stats } from './src/lootstore.mjs';
+import { harvest, labelProvenance, makeRecord, priorVerdicts, queryLoot, recordVerdict, RESCORE_GATE, stats } from './src/lootstore.mjs';
 import { renderSynthesis, synthesize } from './src/synth.mjs';
 
 const run = promisify(execFile);
@@ -96,12 +96,33 @@ async function main() {
     const donor = arg('remember', '');
     const verdict = arg('verdict', 'pending');
     const why = arg('why', '');
+    const source = String(arg('source', ''));
     if (!donor) {
-      process.stderr.write('--remember <donor> --verdict took|rejected|pending --why "<reason>"\n');
+      process.stderr.write('--remember <donor> --verdict took|rejected|pending --why "<reason>" [--source web|repo]\n');
       process.exit(1);
     }
-    const r = recordVerdict(donor, verdict, why);
-    process.stdout.write(`recorded: ${r.donor}: ${r.verdict} — ${r.why}\n`);
+    const r = recordVerdict(donor, verdict, why, source);
+    process.stdout.write(`recorded: ${r.donor}: ${r.verdict}${source ? ` [${source}]` : ''} — ${r.why}\n`);
+    return;
+  }
+
+if (has('labels')) {
+    const p = labelProvenance();
+    const top = queryLoot({ verdict: 'took' }).slice(0, Number(arg('top', 15)));
+    process.stdout.write(
+      [
+        `LABEL PROVENANCE  (zero network)`,
+        `  labels ${p.labels} (judgements only, unseen excluded)`,
+        `  by source: ${Object.entries(p.bySource).map(([k, v]) => `${k}=${v}`).join('  ') || '(none)'}`,
+        `  by verdict: ${Object.entries(p.byVerdict).map(([k, v]) => `${k}=${v}`).join('  ')}`,
+        `  rescore gate: ${p.bySource['web'] ?? 0}/${RESCORE_GATE} web labels -> ${p.armed ? 'ARMED' : 'not armed'}`,
+        `  top tooks:`,
+        ...top.map((r) => `    ${r.donor} [${r.verdict}] ${(r.surfaces ?? []).join(',') || '-'}`),
+        '',
+        'Record a web-query label with provenance:',
+        '  omnithief --remember "<query>" --verdict took --why "..." --source web',
+      ].join('\n') + '\n',
+    );
     return;
   }
 
@@ -144,7 +165,9 @@ async function main() {
       [
         'omnithief "<hunt>" [--framings "<take>"]... [--budget 15m] [--limit 60]',
         'omnithief --ledger [--tags a,b] [--hunt h] [--verdict unseen] [--framing f]',
+        'omnithief --labels                 # label provenance + rescore gate (zero network)',
         'omnithief --stats',
+        'omnithief --remember <donor> --verdict took|rejected|pending --why "..." [--source web|repo]',
         '',
         'The FRAMINGS are the intelligence. Pass several genuinely different takes:',
         '  the mechanism · the category · the failure it prevents · the ADJACENT DOMAIN',
